@@ -41,9 +41,11 @@ For step-by-step recipes for every kind of user, see [execution.md](execution.md
 - Every worker reports its own CPU and event-loop lag. If the generator looks saturated, the
   run is marked **inconclusive** instead of blaming your target.
 - Runs start on a **barrier**: every worker builds its job and waits; the coordinator releases
-  them together, compensating for network round-trip differences.
+  them with per-worker relative delays that compensate for half of each worker's measured
+  round-trip time. No synchronized host clocks are required.
 - If a worker dies, its share of the load is **moved onto the survivors**. The run still ends
-  `inconclusive`, because part of the data is missing.
+  `inconclusive`, because part of the data is missing. The coordinator marks the rebalance only
+  after the surviving workers acknowledge their updated schedules.
 - Everything that comes back from a worker is validated (types, ranges, size, order), and a
   worker whose coordinator vanishes stops its own job.
 
@@ -62,8 +64,13 @@ Two load models: **closed loop** (`vus=N`: N virtual users each send, wait, repe
 target responds, with latency measured from the intended start, so a stalling target cannot
 hide its own latency). Use open loop for spike and stress tests when you want honest tails.
 
-Protocols: HTTP/HTTPS, WebSocket (`ws://`, `wss://`, echo-style request/reply) and gRPC unary
-(`grpc://host:port/pkg.Service/Method`, needs `pip install fleetload[grpc]`).
+Protocols: HTTP/HTTPS, WebSocket (`ws://`, `wss://`, echo-style request/reply), and gRPC unary
+(`grpc://` or TLS `grpcs://` with `host:port/pkg.Service/Method`; needs
+`pip install fleetload[grpc]`).
+
+With `fleetload.toml`, `environment` is inferred from the target host when omitted. Without the
+file, it defaults to `staging`. The [execution guide](execution.md#fleetload-run-options)
+documents the CLI flags and matching Python `Test` options.
 
 ## Workers
 
@@ -103,7 +110,8 @@ cannot easily be turned against the wrong target or by the wrong person.
 | Exposed worker becomes a load cannon | a non-loopback bind **refuses to start** without `--allow-target HOSTGLOB` (or an explicit `--allow-any-target`); the cloud metadata address and link-local IPs are never valid targets |
 | Token sniffed on the network | `fl.host()` refuses plain `http` to remote machines; workers support TLS (`--tls-cert/--tls-key`) and the coordinator pins a CA with `ca_file=`; SSH workers use a tunnel and receive the token on stdin |
 | Oversized or malicious job specs | validated and capped on the worker: VUs, rate, duration, body, schedule length, header newlines, method, URL scheme; request bodies limited to 2 MB |
-| Accidental load on production | `environment="production"` caps at 20 VUs (200 req/s open loop) unless `allow_production=True`, **refuses stress and spike**, and **aborts the run** (verdict fail) if errors stay above 5% for 3 s (`abort_error_rate`, `abort_p95_ms` to change it); with `fleetload.toml`, omitting `environment` infers it from the target host |
+| Invalid worker control requests | malformed, negative, or oversized `Content-Length` values are rejected with HTTP 400 before request handling |
+| Accidental load on production | The effective `environment="production"` caps at 20 VUs (200 req/s open loop) unless `allow_production=True`, **refuses stress and spike**, and **aborts the run** (verdict fail) if errors stay above 5% for 3 s (`abort_error_rate`, `abort_p95_ms` to change it); with `fleetload.toml`, omitting `environment` infers it from the target host |
 | Wrong `environment=` label | with a `fleetload.toml` listing each environment's hostnames, an explicitly mismatched label (or an unlisted host) is refused before anything starts |
 | Stale or runaway jobs | the coordinator stops any leftover job before starting; a worker stops its own job after 30 s with no coordinator contact |
 | Hostile or buggy worker answers | responses are size-capped and schema-checked; a bad worker is marked lost and cannot crash the coordinator or fill its memory |

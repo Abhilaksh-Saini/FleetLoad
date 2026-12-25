@@ -220,11 +220,14 @@ The main risk is this: a worker is a remote tool that sends traffic. A person wh
 
 ### 5.6 Production has hard limits in code
 
-**Decision.** With `environment="production"`:
+**Decision.** With the effective environment set to `production`:
 - stress and spike tests are refused;
 - the default cap is 20 VUs, or 200 requests per second in open loop;
 - the user can raise the cap only with `allow_production=True`;
 - the run aborts if errors stay above 5% for three seconds (see decision 9.1).
+
+If `fleetload.toml` is present and `environment` is omitted, FleetLoad infers the environment
+from the target hostname before it starts workers. Without the file, the default is `staging`.
 
 **Reason.** A document alone does not prevent a mistake. The code prevents it. The override is a clear and visible action.
 
@@ -246,6 +249,9 @@ The main risk is this: a worker is a remote tool that sends traffic. A person wh
 ### 5.9 Docker workers are isolated
 
 **Decision.** A Docker worker runs as a non-root user, with a read-only file system, all capabilities removed, `no-new-privileges`, a limit on processes, and a limit on memory. The launcher publishes the port on `127.0.0.1` only. The token goes through the environment and not through the command line.
+
+Before it starts containers, the launcher inspects the requested image. If the image is missing
+and building is enabled, it builds the image from the bundled `Dockerfile`.
 
 **Reason.** The container processes input from the network. A container with fewer rights limits the damage from a bug.
 
@@ -381,7 +387,8 @@ Only `pass` counts as passed. The command line returns exit code 3 for `inconclu
 
 ### 9.4 Data from a worker is not trusted
 
-**Decision.** The coordinator checks each response from a worker:
+**Decision.** FleetLoad checks JSON control messages and every response from a worker. The
+coordinator checks each response:
 - the size is at most 8 MB;
 - the data is JSON of the expected shape;
 - numbers have the right type and range;
@@ -390,15 +397,18 @@ Only `pass` counts as passed. The command line returns exit code 3 for `inconclu
 
 A response that fails a check counts as a failed poll. After enough failed polls, the worker is marked lost.
 
+The worker also rejects malformed, negative, and oversized `Content-Length` request headers with
+HTTP 400.
+
 **Reason.** A bug or a hostile machine must not crash the coordinator or fill its memory. Before this change, a bad histogram key stopped the whole run.
 
-### 9.5 The environment label must match the host name
+### 9.5 The effective environment must match the host name
 
-**Decision.** If the file `fleetload.toml` exists, it lists the host names of each environment. The coordinator refuses a test whose host is not in the list of the declared environment. If the host belongs to the other environment, the message says so. The check runs before any worker starts.
+**Decision.** If the file `fleetload.toml` exists, it lists the host names of each environment. If the user omits `environment`, FleetLoad infers it from the matching host list. If the user sets `environment`, the host must match that list. An unlisted host or an explicit mismatch is refused before any worker starts.
 
-**Reason.** The label `environment` turns the production guards on. A wrong label (staging on a production host) removed all guards. The label alone is a claim, so FleetLoad must check it.
+**Reason.** The effective environment turns the production guards on. A wrong label must not remove those guards. The label alone is a claim, so FleetLoad checks it when the file exists.
 
-**Limit.** The file is optional, to keep the first use simple. Without the file, no check is made.
+**Limit.** The file is optional, to keep the first use simple. Without the file, FleetLoad uses `staging` when `environment` is omitted and cannot check whether the label matches the target host.
 
 ### 9.6 Timeouts stay in the latency data
 
@@ -424,17 +434,17 @@ A response that fails a check counts as a failed poll. After enough failed polls
 
 ### 9.9 Lost worker load moves to the survivors
 
-**Decision.** When the coordinator marks a worker as lost, it sends a new schedule to each surviving worker (`POST /schedule`). The new schedule keeps the past and splits the rest of the load among the survivors. Detection is faster for a refused connection (it counts as two failures, and three are needed), and each poll has a 3 second limit.
+**Decision.** When the coordinator marks a worker as lost, it sends an updated schedule to each surviving worker (`POST /rebalance`). The new schedule keeps the past and splits the remaining load among the survivors. The coordinator reports the rebalance only after every survivor acknowledges the update. A worker that cannot acknowledge is marked lost, and the coordinator retries the split over the remaining workers.
 
 **Reason.** Without this, the load fell without notice and the test shape was wrong. With this, the target still receives the planned load.
 
-**Limit.** The data from the lost worker (from its last poll to its death) is lost. The run is `inconclusive` for this reason.
+**Limit.** The data from the lost worker (from its last poll to its death) is lost. The run is `inconclusive` even when the remaining workers accept the new load.
 
 ### 9.10 Workers start on a barrier
 
-**Decision.** Each worker builds its job and waits. The coordinator measures the round-trip time of each worker (best of three). It then sends `/go` to all workers. It delays the workers that are close by half of the round-trip difference.
+**Decision.** Each worker builds its job and waits. The coordinator measures the round-trip time of each worker (best of three). It sends `/go` to all workers with a relative delay of `max_rtt / 2 - worker_rtt / 2` (clamped at zero). Each worker waits that delay before starting. The coordinator does not use a shared wall clock.
 
-**Reason.** Starting workers one by one gives a different start time on each machine. A far VPS then starts late. The ramp and the windows do not line up. The barrier removes most of this error. It does not need synchronized clocks.
+**Reason.** Starting workers one by one gives a different start time on each machine. A far VPS then starts late. The ramp and the windows do not line up. Relative delay compensates for signal travel without synchronized clocks.
 
 **Limit.** The signal still has network jitter. Windows are lined up by number, not by clock time.
 
@@ -455,3 +465,11 @@ A response that fails a check counts as a failed poll. After enough failed polls
 **Decision.** The minimum Python version is 3.11.
 
 **Reason.** The config file uses `tomllib`, which is in the standard library from 3.11. This avoids a new dependency.
+
+### 9.14 Partial windows use elapsed time
+
+**Decision.** The worker does not emit a partial trailing window when it contains no requests. It includes the actual elapsed duration on a non-empty partial window. The coordinator uses elapsed run time, not the number of windows, to calculate the overall request rate.
+
+**Reason.** A zero-traffic window after shutdown lowers the reported request rate. Counting a partial window as a full second also gives the wrong rate.
+
+**Limit.** The result is still aggregated into one-second windows. Per-window rates are not exact for a partial final second.

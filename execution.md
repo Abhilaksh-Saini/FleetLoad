@@ -275,9 +275,10 @@ can start and stop jobs on that worker; rotate by restarting the worker with a n
 
 The worker refuses to listen beyond loopback unless you give `--allow-target` (hostname globs it
 may load) or explicitly accept the risk with `--allow-any-target`. It never targets cloud
-metadata addresses. Then firewall the port to the coordinator's IP only. Raise `ulimit -n`
-(for example `65535`) on Linux before high-VU runs; the worker warns when it is low. If you
-cannot do TLS, prefer an SSH tunnel (`fl.ssh`) over `allow_plaintext=True`.
+metadata or link-local addresses. It rejects malformed, negative, and oversized
+`Content-Length` headers with HTTP 400. Then firewall the port to the coordinator's IP only.
+Raise `ulimit -n` (for example `65535`) on Linux before high-VU runs; the worker warns when it
+is low. If you cannot do TLS, prefer an SSH tunnel (`fl.ssh`) over `allow_plaintext=True`.
 
 ## 15. Environment guard (`fleetload.toml`)
 
@@ -291,24 +292,23 @@ staging    = ["*.staging.example.com", "localhost", "127.0.0.1"]
 production = ["www.example.com", "api.example.com"]
 ```
 
-With this file present, every run checks the target host before anything starts. A host of the
-other environment fails with "belongs to environment 'production' ... but the test says
-environment='staging'"; an unlisted host fails too. Without the file nothing is enforced, so
-create it as soon as you have a production system.
-
-If `environment=` is omitted, the matching host entry supplies the effective environment and
-its guardrails. An explicitly mismatched label fails; an unlisted host fails too. Without this
-file, the effective default is `staging`.
+With this file present, every run checks the target host before anything starts. If
+`environment=` is omitted, the matching host entry supplies the effective environment and its
+guardrails. An explicitly mismatched label fails with a message naming the configured and
+requested environments. An unlisted host fails too. Without this file, the effective default is
+`staging`.
 
 ### `fleetload run` options
 
-The CLI accepts `--kind`, `--env`, `--allow-production`, `--vus`, `--duration`, `--workers`,
-`--p95`, `--error-rate`, `--warmup`, `--mode`, `--rate`, `--spike-vus`, `--spike-rate`,
-`--steps`, `--method`,
-repeatable `--header`, `--body`, `--ws-message`, `--abort-error-rate`, and `--abort-p95-ms`
-(`--abort-p95` remains an alias). `--ws-message` is an alternative to `--body`; do not combine
-them. Python callers configure these behaviors with `fleetload.Test` fields, including
-`headers`, `body`, `spike_vus`, `spike_rate`, `steps`, and the abort limits.
+The `run` command accepts `--kind`, `--env`, `--allow-production`, `--vus`, `--duration`,
+`--workers`, `--p95`, `--error-rate`, `--warmup`, `--mode`, `--rate`, `--spike-vus`,
+`--spike-rate`, `--steps`, `--method`, repeatable `--header`, `--body`, `--ws-message`,
+`--abort-error-rate`, and `--abort-p95-ms` (`--abort-p95` is an alias). `--ws-message` is an
+alternative to `--body`; do not combine them. The corresponding Python `Test` fields are
+`target`, `kind`, `environment`, `allow_production`, `vus`, `duration`, `name`, `mode`, `rate`,
+`spike_vus`, `spike_rate`, `steps`, `method`, `headers`, `body`, `warmup`, `thresholds`,
+`abort_error_rate`, and `abort_p95_ms`. Python also supports `ramp`, `timeout`, `think_time`,
+`break_error_rate`, `break_p95_ms`, and `max_inflight`, which do not have `run` CLI flags.
 
 ## 16. Reading the verdict
 

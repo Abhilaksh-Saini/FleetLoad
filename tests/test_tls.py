@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import subprocess
@@ -6,7 +7,7 @@ import sys
 import pytest
 
 import fleetload as fl
-from fleetload.launchers import free_port
+from fleetload.launchers import Endpoint, free_port, wait_healthy
 
 openssl = shutil.which("openssl")
 pytestmark = pytest.mark.skipif(not openssl, reason="openssl not available")
@@ -31,6 +32,8 @@ def test_tls_worker_end_to_end(toy, tmp_path, cert):
         env={**os.environ, "FLEETLOAD_TOKEN": "tls-token"},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        ep = Endpoint(f"https://127.0.0.1:{port}", "tls-token", "tls-test", ca_file=cert[0])
+        asyncio.run(wait_healthy(ep, timeout=10, proc=p))
         launcher = fl.host(f"https://127.0.0.1:{port}", token="tls-token", ca_file=cert[0])
         t = fl.Test(toy + "/fast", vus=3, duration=3, think_time="10ms")
         r = fl.run(t, [launcher], root=tmp_path, progress=False)
@@ -54,6 +57,9 @@ def test_mtls_requires_the_client_certificate(toy, tmp_path, cert):
     t = fl.Test(toy + "/fast", vus=3, duration=3, think_time="10ms")
     try:
         url = f"https://127.0.0.1:{port}"
+        ep = Endpoint(url, "tok", "mtls-test", ca_file=cert[0],
+                      client_cert=cert[0], client_key=cert[1])
+        asyncio.run(wait_healthy(ep, timeout=10, proc=p))
         good = fl.host(url, token="tok", ca_file=cert[0], client_cert=cert[0], client_key=cert[1])
         assert fl.run(t, [good], root=tmp_path, progress=False).passed
         no_cert = fl.host(url, token="tok", ca_file=cert[0])

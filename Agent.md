@@ -29,7 +29,7 @@ broken in this environment.
 | `fleetload/coordinator.py` | preflight, barrier start, polling, rebalancing, abort, verdicts, reports |
 | `fleetload/analysis.py` | stats, thresholds, per-kind findings, break/abort checks |
 | `fleetload/wire.py` | validation of everything a worker sends back |
-| `fleetload/config.py` | `fleetload.toml`: environment must match the target host |
+| `fleetload/config.py` | `fleetload.toml`: infer or validate the environment from the target host |
 | `fleetload/store.py` | SQLite (`.fleetload/fleetload.db`), migrations, history |
 | `fleetload/report.py`, `jsonreport.py` | `latest-run.md` and `latest-run.json` (schema_version 1) |
 | `fleetload/launchers.py` | `local`, `host`, `docker`, `ssh` launchers and `Endpoint` |
@@ -47,8 +47,9 @@ broken in this environment.
 4. **No secrets in stored output.** URL credentials, query values, secret-looking headers and
    bodies are redacted in `Test.to_dict()` / `safe_target`. Do not write raw targets, headers
    or bodies to SQLite, `latest-run.md` or `latest-run.json`.
-5. **Production guardrails live in code** (`Test._check_production`, default abort limit,
-   `config.check_target`). Do not weaken them to make a test pass.
+5. **Production guardrails live in code** (`Test._check_production`, resolved default abort
+   limit, `config.validate_environment_policy`). With `fleetload.toml`, an omitted test
+   environment is inferred from its hostname. Do not weaken the guardrails to make a test pass.
 6. **Workers stay locked down by default:** loopback bind, token on every call except
    `/health`, validated and capped job specs, no redirects, no metadata/link-local targets.
    Anything that opens a worker further needs an explicit flag and a doc update.
@@ -65,16 +66,22 @@ broken in this environment.
   disconnect/close`, registered in `PROTOCOLS`. Nothing else should change.
 - Tests that run load against one worker must add `think_time`, or the generator saturates
   and the run is correctly `inconclusive`.
-- When behaviour changes, update `README.md`, `execution.md` and `decisions.md` (the last is
-  written in Simplified Technical English: short sentences, active voice, one word per meaning).
+- When behaviour changes, update the relevant Markdown files, including `README.md`,
+  `execution.md` and `decisions.md` (the last is written in Simplified Technical English: short
+  sentences, active voice, one word per meaning).
 
 ## Known state
 
-- 87 tests passed at the last full run; ruff and pip-audit were clean.
+- Latest complete validation: 93 tests passed, 2 skipped; Ruff passed; `pip-audit --skip-editable`
+  found no known vulnerabilities. TLS tests are skipped only when OpenSSL is unavailable.
+- CI uses Python 3.13 on Ubuntu and Windows, disables fail-fast for the test matrix, uses
+  `actions/checkout@v5` and `astral-sh/setup-uv@v6`, and keeps the locked dependency audit.
 - **Not verified on real systems:** the Docker and SSH launchers (only their commands and
   validation are unit-tested), Ctrl-C cleanup, cross-machine runs, runs longer than seconds,
   and loads beyond a few thousand req/s.
-- **Open gaps:** multi-step scenarios and response assertions; self-signed target certificates;
-  HTTP/2 and time-to-first-byte; benchmark suite and comparison with wrk/k6/Locust; no git
-  repository yet, CI workflows never run; no LICENSE, CHANGELOG or SECURITY.md; Dockerfile is
-  not in the wheel; no lock when two runs share a folder; automatic worker capacity weighting.
+- **Known product limits:** multi-step scenarios and response assertions; custom CA configuration
+  for gRPC targets; HTTP/2 and time-to-first-byte; benchmark comparison with wrk/k6/Locust;
+  Dockerfile is not in the wheel; no lock when two runs share a folder; automatic worker capacity
+  weighting.
+- The repository has Git and CI workflow files. Check current CI results before treating a
+  workflow as verified.
