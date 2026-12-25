@@ -4,3 +4,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+.agents/
+.claude/
+skills-lock.json
+brag-output-*/work/

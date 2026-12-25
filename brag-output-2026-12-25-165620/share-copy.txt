@@ -1,0 +1,1 @@
+FleetLoad runs distributed load tests without fake green results: it merges histograms, rebalances lost workers, and tells you when the data is inconclusive.
