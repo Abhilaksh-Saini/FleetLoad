@@ -53,7 +53,7 @@ For step-by-step recipes for every kind of user, see [execution.md](execution.md
 |---|---|---|
 | `load` | steady expected traffic | pass/fail against thresholds |
 | `stress` | ramps up until errors (or p95) cross a limit for 3 s, then stops | the breaking point, in VUs or req/s |
-| `spike` | baseline → 5x burst (or `spike_vus`) → baseline | whether latency and errors recover |
+| `spike` | baseline → 5x burst (or `spike_vus` / `spike_rate`) → baseline | whether latency and errors recover |
 | `soak` | long steady load | whether p95 or errors drift between the first and last quarter |
 | `volume` | `steps` increasing levels | the level where performance starts to degrade (capacity planning) |
 
@@ -103,8 +103,8 @@ cannot easily be turned against the wrong target or by the wrong person.
 | Exposed worker becomes a load cannon | a non-loopback bind **refuses to start** without `--allow-target HOSTGLOB` (or an explicit `--allow-any-target`); the cloud metadata address and link-local IPs are never valid targets |
 | Token sniffed on the network | `fl.host()` refuses plain `http` to remote machines; workers support TLS (`--tls-cert/--tls-key`) and the coordinator pins a CA with `ca_file=`; SSH workers use a tunnel and receive the token on stdin |
 | Oversized or malicious job specs | validated and capped on the worker: VUs, rate, duration, body, schedule length, header newlines, method, URL scheme; request bodies limited to 2 MB |
-| Accidental load on production | `environment="production"` caps at 20 VUs (200 req/s open loop) unless `allow_production=True`, **refuses stress and spike**, and **aborts the run** (verdict fail) if errors stay above 5% for 3 s (`abort_error_rate`, `abort_p95_ms` to change it) |
-| Wrong `environment=` label | with a `fleetload.toml` listing each environment's hostnames, a test naming a host of another environment (or an unlisted host) is refused before anything starts |
+| Accidental load on production | `environment="production"` caps at 20 VUs (200 req/s open loop) unless `allow_production=True`, **refuses stress and spike**, and **aborts the run** (verdict fail) if errors stay above 5% for 3 s (`abort_error_rate`, `abort_p95_ms` to change it); with `fleetload.toml`, omitting `environment` infers it from the target host |
+| Wrong `environment=` label | with a `fleetload.toml` listing each environment's hostnames, an explicitly mismatched label (or an unlisted host) is refused before anything starts |
 | Stale or runaway jobs | the coordinator stops any leftover job before starting; a worker stops its own job after 30 s with no coordinator contact |
 | Hostile or buggy worker answers | responses are size-capped and schema-checked; a bad worker is marked lost and cannot crash the coordinator or fill its memory |
 | Version drift | the coordinator refuses workers running a different `major.minor` version |

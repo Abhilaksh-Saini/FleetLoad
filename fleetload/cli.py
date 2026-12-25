@@ -33,7 +33,8 @@ def main(argv=None):
     r.add_argument("--kind", default="load", choices=["load", "stress", "spike", "soak", "volume"])
     r.add_argument("--vus", type=int, default=10)
     r.add_argument("--duration", default="30s")
-    r.add_argument("--env", default="staging", choices=["staging", "production"])
+    r.add_argument("--env", choices=["staging", "production"],
+                   help="environment label (inferred from fleetload.toml when omitted)")
     r.add_argument("--allow-production", action="store_true")
     r.add_argument("--workers", action="append", default=[],
                    help="local[:N] | docker[:N] | host:URL | ssh:USER@HOST (repeatable)")
@@ -43,12 +44,17 @@ def main(argv=None):
     r.add_argument("--mode", default="closed", choices=["closed", "open"],
                    help="open = fixed arrival rate (needs --rate)")
     r.add_argument("--rate", type=int, help="open mode: requests per second")
+    r.add_argument("--spike-vus", type=int, help="spike VU level (closed-loop spike tests)")
+    r.add_argument("--spike-rate", type=int, help="spike request rate (open-loop spike tests)")
+    r.add_argument("--steps", type=int, default=5, help="number of volume levels")
     r.add_argument("--method", default="GET")
     r.add_argument("--header", action="append", default=[], metavar="'Name: value'",
                    help="repeatable; prefer FLEETLOAD_HEADER_<NAME> env for secrets")
     r.add_argument("--body")
+    r.add_argument("--ws-message", help="WebSocket message (alternative to --body)")
     r.add_argument("--abort-error-rate", type=float, help="stop and fail above this (0-1) for 3 s")
-    r.add_argument("--abort-p95", type=float, help="stop and fail above this p95 (ms) for 3 s")
+    r.add_argument("--abort-p95-ms", "--abort-p95", dest="abort_p95_ms", type=float,
+                   help="stop and fail above this p95 (ms) for 3 s")
     sub.add_parser("worker", help="start a worker (see: fleetload worker --help)")
     e = sub.add_parser("export", help="print a recorded run as JSON (or its per-second series as CSV)")
     e.add_argument("run_id", type=int)
@@ -106,6 +112,9 @@ def main(argv=None):
     import os
 
     from . import Test, run
+    if a.body is not None and a.ws_message is not None:
+        p.error("--body and --ws-message cannot be used together")
+    body = a.ws_message if a.ws_message is not None else a.body
     headers = {}
     for h_ in a.header:
         k, _, v = h_.partition(":")
@@ -121,8 +130,9 @@ def main(argv=None):
     try:
         test = Test(a.url, kind=a.kind, environment=a.env, vus=a.vus, duration=a.duration,
                     thresholds=thresholds, warmup=a.warmup, allow_production=a.allow_production,
-                    mode=a.mode, rate=a.rate, method=a.method, headers=headers, body=a.body,
-                    abort_error_rate=a.abort_error_rate, abort_p95_ms=a.abort_p95)
+                    mode=a.mode, rate=a.rate, spike_vus=a.spike_vus, spike_rate=a.spike_rate,
+                    steps=a.steps, method=a.method, headers=headers, body=body,
+                    abort_error_rate=a.abort_error_rate, abort_p95_ms=a.abort_p95_ms)
         res = run(test, [_parse_worker(w) for w in a.workers] or None)
     except (ValueError, RuntimeError, PermissionError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)

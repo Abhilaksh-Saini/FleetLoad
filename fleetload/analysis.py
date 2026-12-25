@@ -7,14 +7,15 @@ from .histogram import merge, percentile_ms
 from .profiles import phases
 
 
-def stats(windows: list[dict]) -> dict:
+def stats(windows: list[dict], elapsed: float | None = None) -> dict:
     hist: dict = {}
     count = errors = 0
     for w in windows:
         count += w["count"]
         errors += w["errors"]
         merge(hist, w["hist"])
-    secs = len(windows) or 1
+    secs = elapsed if elapsed is not None else sum(w.get("duration", 1.0) for w in windows)
+    secs = max(secs, 1e-9)
     return {
         "requests": count, "errors": errors,
         "error_rate": errors / count if count else 0.0,
@@ -143,16 +144,21 @@ def clean(o):
 CODE_LABELS = {"0": "connection_error", "-1": "timeout", "-2": "shed"}
 
 
-def check_abort(test, merged: list[dict], warm: int) -> dict | None:
+def check_abort(test, merged: list[dict], warm: int, environment: str | None = None) -> dict | None:
     """Abort limits for non-stress runs: breach for 3 consecutive measured windows."""
-    if test.kind == "stress" or (test.abort_error_rate is None and test.abort_p95_ms is None):
+    production = environment == "production" or test.environment == "production"
+    if test.kind == "stress" or (
+            test.abort_error_rate is None and test.abort_p95_ms is None and not production):
         return None
     recent = [m for m in merged if m["seq"] >= warm][-3:]
     if len(recent) < 3:
         return None
     s = stats(recent)
-    if test.abort_error_rate is not None and s["error_rate"] > test.abort_error_rate:
-        reason = f"error rate {s['error_rate']:.1%} exceeded the abort limit {test.abort_error_rate:.1%}"
+    error_limit = test.abort_error_rate
+    if error_limit is None and production:
+        error_limit = 0.05
+    if error_limit is not None and s["error_rate"] > error_limit:
+        reason = f"error rate {s['error_rate']:.1%} exceeded the abort limit {error_limit:.1%}"
     elif test.abort_p95_ms is not None and s["p95_ms"] > test.abort_p95_ms:
         reason = f"p95 {s['p95_ms']:.0f} ms exceeded the abort limit {test.abort_p95_ms:g} ms"
     else:

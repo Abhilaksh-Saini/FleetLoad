@@ -57,6 +57,10 @@ def test_lost_worker_is_inconclusive_and_load_is_rebalanced(toy, tmp_path):
     series = r.report["series"]
     assert series[-2]["level"] == 10  # full load kept on survivor
     assert r.report["flags"]["rebalanced"]
+    db = sqlite3.connect(tmp_path / ".fleetload" / "fleetload.db")
+    assert db.execute(
+        "SELECT 1 FROM windows WHERE worker='local-1' AND seq >= 3 AND vus=10 LIMIT 1"
+    ).fetchone()
 
 
 # 3. stale job + dead-man timeout --------------------------------------------------------------
@@ -215,12 +219,12 @@ def test_job_waits_for_go_signal():
     asyncio.run(go())
 
 
-def test_repeated_bad_tokens_lock_the_address_out(monkeypatch):
-    monkeypatch.setattr(worker_server, "LOCKOUT_FAILURES", 3)
+def test_ten_bad_tokens_lock_the_address_out(monkeypatch):
+    monkeypatch.setattr(worker_server, "AUTH_FAILURE_DELAY", 0)
 
     async def go():
         async with TestClient(TestServer(make_app("right"))) as c:
-            for _ in range(3):
+            for _ in range(10):
                 assert (await c.get("/windows", headers={"X-Fleetload-Token": "bad"})).status == 401
             r = await c.get("/windows", headers={"X-Fleetload-Token": "right"})
             assert r.status == 429
@@ -239,7 +243,7 @@ def test_environment_label_must_match_host(tmp_path):
     write_cfg(tmp_path)
     config.check_target(fl.Test("http://api.staging.example.com/x"), tmp_path)
     with pytest.raises(ValueError, match="belongs to environment 'production'"):
-        config.check_target(fl.Test("http://www.example.com/x"), tmp_path)  # labelled staging
+        config.check_target(fl.Test("http://www.example.com/x", environment="staging"), tmp_path)
     with pytest.raises(ValueError, match="belongs to environment 'staging'"):
         config.check_target(fl.Test("http://api.staging.example.com/", environment="production"),
                             tmp_path)
@@ -251,8 +255,36 @@ def test_wrong_label_stops_the_run_before_anything_starts(toy, tmp_path):
     write_cfg(tmp_path)
     (tmp_path / "fleetload.toml").write_text('[targets]\nstaging = ["10.*"]\nproduction = ["127.0.0.1"]\n')
     with pytest.raises(ValueError, match="belongs to environment 'production'"):
-        run(fl.Test(toy + "/fast", duration=3), tmp_path)
+        run(fl.Test(toy + "/fast", duration=3, environment="staging"), tmp_path)
     assert not (tmp_path / ".fleetload").exists()  # nothing was started or stored
+
+
+def test_production_is_inferred_and_auto_abort_applies(toy, tmp_path):
+    (tmp_path / "fleetload.toml").write_text(
+        '[targets]\nstaging = ["*.staging.test"]\nproduction = ["127.0.0.1"]\n')
+    r = run(fl.Test(toy + "/not-found", vus=3, duration=8), tmp_path)
+    assert r.aborted and r.verdict == "fail"
+    assert r.report["test"]["environment"] == "production"
+
+
+@pytest.mark.parametrize("length", ["-1", "nope", str(worker_server.MAX_REQUEST + 1)])
+def test_bad_content_length_returns_400(length):
+    async def go():
+        async with TestServer(make_app("t")) as server:
+            await server.start_server()
+            port = server.port
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(
+                f"POST /start HTTP/1.1\r\nHost: localhost\r\n"
+                f"Content-Length: {length}\r\nX-Fleetload-Token: t\r\nConnection: close\r\n\r\n"
+                .encode())
+            await writer.drain()
+            status = await reader.readline()
+            writer.close()
+            await writer.wait_closed()
+            return status
+
+    assert b" 400 " in asyncio.run(go())
 
 
 # 7. timeouts keep their latency ---------------------------------------------------------------

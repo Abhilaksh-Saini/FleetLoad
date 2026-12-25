@@ -77,7 +77,8 @@ uv run fleetload run https://staging.example.com/health --vus 50 --duration 60s 
     --warmup 5s --p95 300 --error-rate 0.01 --workers local:2
 ```
 
-Use `environment="staging"` (the default). Exit codes: `0` pass, `1` thresholds, analysis or an
+Use `environment="staging"` (the default without `fleetload.toml`; a configured target's
+environment is inferred when omitted). Exit codes: `0` pass, `1` thresholds, analysis or an
 abort limit failed, `2` the run itself could not happen (bad token, worker refused the job,
 version mismatch, no reachable worker), `3` inconclusive (see section 16). Decide in your
 pipeline whether `3` blocks the deploy; the safe default is to treat it like a failure. `.github/workflows/ci.yml` shows a commented `load-gate` job that uploads
@@ -123,7 +124,8 @@ fl.run(fl.Test(url, kind="spike", vus=20, spike_vus=200, duration="90s"))
 
 Phases are 40% baseline, 20% burst, 40% recovery. The verdict fails if the recovery phase's p95
 or error rate has not returned to about baseline ("did not recover after the spike"). The
-`phases` block in the summary has the numbers for each phase.
+`phases` block in the summary has the numbers for each phase. In open-loop mode use `rate` for
+the baseline and `spike_rate` for the burst.
 
 ## 7. Catch slow decay (soak)
 
@@ -212,7 +214,7 @@ Guardrails are enforced in code, not in docs: production is capped at 20 VUs (20
 loop), and `stress`/`spike` are refused outright. Going above the cap needs
 `allow_production=True`, which is your explicit decision. A production run also **aborts itself**
 and fails if the error rate stays above 5% for 3 seconds; change it with `abort_error_rate=` or
-`abort_p95_ms=` (`--abort-error-rate`, `--abort-p95` on the CLI). Any non-stress test can use the
+`abort_p95_ms=` (`--abort-error-rate`, `--abort-p95-ms` on the CLI). Any non-stress test can use the
 same limits. Add a `fleetload.toml` (section 15) so a wrong `environment=` label cannot bypass
 these rules. Rules of thumb: keep it small, run it
 off-peak, watch your own dashboards while it runs, and only test systems you are authorised to
@@ -279,8 +281,8 @@ cannot do TLS, prefer an SSH tunnel (`fl.ssh`) over `allow_plaintext=True`.
 
 ## 15. Environment guard (`fleetload.toml`)
 
-**Who:** any team that runs both staging and production tests. The `environment=` label is what
-turns the production guardrails on, so it must not be possible to get it wrong silently.
+**Who:** any team that runs both staging and production tests. The resolved environment enables
+production guardrails, so it must not be possible to get it wrong silently.
 
 ```toml
 # fleetload.toml, next to where you run FleetLoad
@@ -293,6 +295,20 @@ With this file present, every run checks the target host before anything starts.
 other environment fails with "belongs to environment 'production' ... but the test says
 environment='staging'"; an unlisted host fails too. Without the file nothing is enforced, so
 create it as soon as you have a production system.
+
+If `environment=` is omitted, the matching host entry supplies the effective environment and
+its guardrails. An explicitly mismatched label fails; an unlisted host fails too. Without this
+file, the effective default is `staging`.
+
+### `fleetload run` options
+
+The CLI accepts `--kind`, `--env`, `--allow-production`, `--vus`, `--duration`, `--workers`,
+`--p95`, `--error-rate`, `--warmup`, `--mode`, `--rate`, `--spike-vus`, `--spike-rate`,
+`--steps`, `--method`,
+repeatable `--header`, `--body`, `--ws-message`, `--abort-error-rate`, and `--abort-p95-ms`
+(`--abort-p95` remains an alias). `--ws-message` is an alternative to `--body`; do not combine
+them. Python callers configure these behaviors with `fleetload.Test` fields, including
+`headers`, `body`, `spike_vus`, `spike_rate`, `steps`, and the abort limits.
 
 ## 16. Reading the verdict
 

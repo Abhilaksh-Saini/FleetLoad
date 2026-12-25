@@ -6,7 +6,7 @@ added, not averaged). Everything that comes back from a worker is validated firs
 
 Run safety and honesty:
   * a worker that stops answering is marked lost and its share of the load is moved onto the
-    survivors (`/schedule`); the run still ends "inconclusive", never a silent pass;
+    survivors (`/rebalance`); the run still ends "inconclusive", never a silent pass;
   * non-stress runs can abort themselves on an error-rate or p95 limit (production defaults
     to 5% errors);
   * verdicts are pass | fail | inconclusive. A saturated generator, shed arrivals or a lost
@@ -72,13 +72,14 @@ class _W:
 
 def _merge_second(parts: list[dict]) -> dict:
     out = {"seq": parts[0]["seq"], "count": 0, "errors": 0, "hist": {}, "codes": {},
-           "vus": 0, "cpu": 0.0, "lag_ms": 0.0}
+           "vus": 0, "cpu": 0.0, "lag_ms": 0.0, "duration": 0.0}
     for p in parts:
         out["count"] += p["count"]
         out["errors"] += p["errors"]
         out["vus"] += p["vus"]
         out["cpu"] = max(out["cpu"], p["cpu"])
         out["lag_ms"] = max(out["lag_ms"], p["lag_ms"])
+        out["duration"] = max(out["duration"], p.get("duration", 1.0))
         merge(out["hist"], p["hist"])
         for c, n in p["codes"].items():
             out["codes"][c] = out["codes"].get(c, 0) + n
@@ -86,7 +87,8 @@ def _merge_second(parts: list[dict]) -> dict:
 
 
 async def arun(test: Test, workers=None, root=".", progress=True) -> Result:
-    config.check_target(test, root)  # before anything starts: wrong environment label stops here
+    environment = config.validate_environment_policy(test, root)
+    test.resolve_environment(environment)
     launchers: list[Launcher] = (
         [local()] if workers is None else list(workers) if isinstance(workers, (list, tuple))
         else [workers])
@@ -97,7 +99,7 @@ async def arun(test: Test, workers=None, root=".", progress=True) -> Result:
         for ln in launchers:
             started.append(ln)
             eps += await ln.start(max_workers=test.peak_level)
-        return await _run(test, eps, store, root, progress)
+        return await _run(test, eps, store, root, progress, environment)
     finally:
         for ln in started:
             await ln.stop()
@@ -113,7 +115,7 @@ async def _read_capped(r) -> bytes:
     return bytes(buf)
 
 
-async def _run(test, eps, store, root, progress) -> Result:
+async def _run(test, eps, store, root, progress, environment) -> Result:
     log = (lambda m: print(m, file=sys.stderr, flush=True)) if progress else (lambda m: None)
     ws = [_W(e, i) for i, e in enumerate(eps)]
     schedule = build_schedule(test)
@@ -135,14 +137,14 @@ async def _run(test, eps, store, root, progress) -> Result:
                                      f"{raw.decode('utf-8', 'replace')[:200]}")
                 if r.status >= 400:
                     raise aiohttp.ClientResponseError(r.request_info, r.history, status=r.status)
-                return wire.parse_json(raw)
+                return wire.parse_object(raw)
 
         async def preflight(w: _W):
             rtts, info = [], {}
             for _ in range(3):
                 t0 = time.perf_counter()
                 async with http.get(w.ep.url + "/health", ssl=w.ep.ssl_context()) as r:
-                    info = wire.parse_json(await _read_capped(r))
+                    info = wire.parse_object(await _read_capped(r))
                 rtts.append((time.perf_counter() - t0) * 1000)
             w.rtt = min(rtts)
             theirs = str(info.get("version", "?")).split(".")[:2]
@@ -170,15 +172,25 @@ async def _run(test, eps, store, root, progress) -> Result:
                 per_worker[w.idx] = kept + [(t0, vus_at(part, t0))] + tail
 
         async def replan(survivors, t0: float, lost_name: str):
-            plan(survivors, t0)
-            out = await asyncio.gather(
-                *(call(w, "POST", "/schedule", json={"schedule": per_worker[w.idx]})
-                  for w in survivors), return_exceptions=True)
-            for w, r in zip(survivors, out):
-                if isinstance(r, Exception):
-                    w.fails = DEAD_AFTER  # the next poll will confirm and mark it lost
-            rebalances.append(f"load moved onto {len(survivors)} worker(s) at {t0:.0f}s after "
-                              f"losing {lost_name}")
+            remaining = list(survivors)
+            while remaining:
+                plan(remaining, t0)
+                out = await asyncio.gather(
+                    *(call(w, "POST", "/rebalance", json={"schedule": per_worker[w.idx]})
+                      for w in remaining), return_exceptions=True)
+                failed = []
+                for w, result in zip(remaining, out):
+                    if isinstance(result, Exception) or result.get("updated") is not True:
+                        w.dead = True
+                        w.error = f"failed to acknowledge rebalance: {result!r}"
+                        failed.append(w)
+                if not failed:
+                    rebalances.append(
+                        f"load moved onto {len(remaining)} worker(s) at {t0:.0f}s after "
+                        f"losing {lost_name}")
+                    return remaining
+                remaining = [w for w in remaining if w not in failed]
+            return []
 
         plan(healthy, 0.0)
 
@@ -209,20 +221,27 @@ async def _run(test, eps, store, root, progress) -> Result:
         if not live:
             raise RuntimeError("no worker could start: " + "; ".join(w.error for w in ws))
         if len(live) < len(healthy):
-            await replan(live, 0.0, "a worker that failed to start")
+            live = await replan(live, 0.0, "a worker that failed to start")
 
-        # Barrier: every job is built and waiting. Release them together, delaying the near
-        # workers by half the round-trip difference so the signals arrive at the same moment.
-        mx = max(w.rtt for w in live)
-
+        # Relative delays compensate for each worker's half round-trip signal travel time.
         async def go(w: _W):
-            await asyncio.sleep((mx - w.rtt) / 2000)
-            await call(w, "POST", "/go")
+            delay_ms = max(0.0, (max(x.rtt for x in live) - w.rtt) / 2)
+            await call(w, "POST", "/go", json={"delay_ms": delay_ms})
 
         res = await asyncio.gather(*(go(w) for w in live), return_exceptions=True)
+        go_failed = []
         for w, r in zip(live, res):
             if isinstance(r, Exception):
                 w.dead, w.error = True, f"failed to start: {r!r}"
+                go_failed.append(w)
+        if go_failed:
+            live = [w for w in live if w not in go_failed]
+            live = await replan(live, 0.0, "a worker that failed to start")
+            res = await asyncio.gather(*(go(w) for w in live), return_exceptions=True)
+            for w, r in zip(live, res):
+                if isinstance(r, Exception):
+                    w.dead, w.error = True, f"failed to start: {r!r}"
+            live = [w for w in live if not w.dead]
         t_start = time.monotonic()
 
         pending: dict[int, list[dict]] = {}
@@ -256,7 +275,11 @@ async def _run(test, eps, store, root, progress) -> Result:
             if wins:
                 w.last = wins[-1]["seq"]
             if done:
-                w.done, w.error = True, err if isinstance(err, str) else None
+                w.done = True
+                if isinstance(err, str) and err:
+                    w.dead, w.error = True, err
+                elif not stopped_early and time.monotonic() - t_start < test.duration:
+                    w.dead, w.error = True, "worker finished before the configured duration"
             return [(w, x) for x in wins]
 
         while True:
@@ -273,8 +296,8 @@ async def _run(test, eps, store, root, progress) -> Result:
                 known_lost.add(w.idx)
             survivors = [w for w in ws if not (w.dead or w.done)]
             if lost_now and survivors and not stopped_early:
-                await replan(survivors, max(1.0, time.monotonic() - t_start),
-                             ", ".join(w.ep.name for w in lost_now))
+                survivors = await replan(survivors, max(1.0, time.monotonic() - t_start),
+                                         ", ".join(w.ep.name for w in lost_now))
             live = survivors
             horizon = min((w.last for w in live), default=10**9)
             while next_seq in pending and (next_seq <= horizon or not live):
@@ -287,7 +310,8 @@ async def _run(test, eps, store, root, progress) -> Result:
                         f"p95={s['p95_ms']:<6.0f}ms err={s['error_rate']:.1%}")
                 if not stopped_early:
                     broke_at = analysis.check_break(test, merged, m["vus"])
-                    aborted = None if broke_at else analysis.check_abort(test, merged, warm)
+                    aborted = None if broke_at else analysis.check_abort(
+                        test, merged, warm, environment=environment)
                     if broke_at or aborted:
                         stopped_early = True
                         await asyncio.gather(*(call(w, "POST", "/stop") for w in live),
@@ -302,7 +326,8 @@ async def _run(test, eps, store, root, progress) -> Result:
     # ---- evaluate -------------------------------------------------------------------------
     degraded = any(w.dead or w.error for w in ws)
     measured = [m for m in merged if m["seq"] >= warm] or merged
-    s = analysis.stats(measured)
+    run_elapsed = min(test.duration, max(0.0, time.monotonic() - t_start))
+    s = analysis.stats(measured, elapsed=max(0.0, run_elapsed - warm))
     an = analysis.analyze(test, measured if test.kind != "volume" else merged, broke_at)
     codes = analysis.status_codes(measured)
     checks = analysis.evaluate(test.thresholds, s)

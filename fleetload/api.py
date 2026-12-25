@@ -43,7 +43,7 @@ class Test:
     __test__ = False  # not a pytest class
     target: str
     kind: str = "load"
-    environment: str = "staging"
+    environment: str | None = None
     vus: int = 10  # closed loop: steady VUs (stress/volume: peak; spike: baseline)
     duration: float | str = "30s"
     name: str = ""
@@ -56,6 +56,7 @@ class Test:
     ramp: float | str = 0  # load/soak ramp-up
     thresholds: dict = field(default_factory=dict)
     spike_vus: int | None = None  # spike level; default 5x the base level
+    spike_rate: int | None = None  # open-loop spike level; default 5x the base rate
     steps: int = 5  # volume steps
     break_error_rate: float = 0.05  # stress stops when this holds for 3s
     break_p95_ms: float | None = None
@@ -67,6 +68,9 @@ class Test:
     allow_production: bool = False
 
     def __post_init__(self):
+        self._environment_explicit = self.environment is not None
+        if self.environment is None:
+            self.environment = "staging"
         u = urlparse(self.target)
         if u.scheme not in SCHEMES or not u.netloc or not u.hostname:
             raise ValueError(f"target must be one of {sorted(SCHEMES)}://..., got "
@@ -100,6 +104,15 @@ class Test:
             raise ValueError(f"body larger than {MAX_BODY} bytes")
         if self.spike_vus is None:
             self.spike_vus = int(self.level * 5)
+        if self.spike_rate is None:
+            self.spike_rate = int(self.level * 5)
+        if self.kind == "volume" and (
+                isinstance(self.steps, bool) or not isinstance(self.steps, int) or self.steps < 2):
+            raise ValueError("steps must be >= 2")
+        spike_level = self.spike_rate if self.mode == "open" else self.spike_vus
+        if self.kind == "spike" and (
+                isinstance(spike_level, bool) or not isinstance(spike_level, int) or spike_level < 1):
+            raise ValueError("spike level must be an integer >= 1")
         if not self.name:
             r = urlparse(self.safe_target)
             self.name = f"{self.kind} {r.netloc}{r.path}"
@@ -123,7 +136,25 @@ class Test:
 
     @property
     def peak_level(self) -> int:
-        return max(self.level, self.spike_vus) if self.kind == "spike" else self.level
+        spike_level = self.spike_rate if self.mode == "open" else self.spike_vus
+        return max(self.level, spike_level) if self.kind == "spike" else self.level
+
+    @property
+    def spike_level(self) -> int:
+        return self.spike_rate if self.mode == "open" else self.spike_vus
+
+    def resolve_environment(self, environment: str) -> None:
+        """Apply the config-resolved environment and its production guardrails."""
+        if environment not in ENVIRONMENTS:
+            raise ValueError(f"environment must be one of {ENVIRONMENTS}")
+        if self._environment_explicit and self.environment != environment:
+            raise ValueError(f"configured target is {environment!r}, but the test says "
+                             f"environment={self.environment!r}")
+        self.environment = environment
+        if environment == "production":
+            self._check_production()
+            if self.abort_error_rate is None and self.abort_p95_ms is None:
+                self.abort_error_rate = PRODUCTION_ABORT_ERROR_RATE
 
     @property
     def safe_target(self) -> str:

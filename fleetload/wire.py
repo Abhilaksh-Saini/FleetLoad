@@ -34,6 +34,14 @@ def parse_json(raw: bytes):
         raise ValueError("response is not JSON") from None
 
 
+def parse_object(raw: bytes) -> dict:
+    """Parse a bounded JSON object used by coordinator and worker control messages."""
+    value = parse_json(raw)
+    if not isinstance(value, dict):
+        raise ValueError("JSON message must be an object")
+    return value
+
+
 def validate_window(x, expected_seq: int) -> dict:
     """Return a normalised window (int histogram keys) or raise ValueError."""
     if not isinstance(x, dict):
@@ -46,6 +54,9 @@ def validate_window(x, expected_seq: int) -> dict:
     vus = _int(x, "vus", 0, 10**8)
     cpu = _num(x, "cpu", 0, 1000)
     lag = _num(x, "lag_ms", 0, 10**8)
+    duration = x.get("duration", 1.0)
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= 1:
+        raise ValueError("bad duration")
     raw_hist, raw_codes = x.get("hist"), x.get("codes")
     if not isinstance(raw_hist, dict) or len(raw_hist) > MAX_HIST_BUCKETS:
         raise ValueError("bad hist")
@@ -73,4 +84,4 @@ def validate_window(x, expected_seq: int) -> dict:
             raise ValueError("bad code entry")
         codes[str(int(k))] = v
     return {"seq": seq, "count": count, "errors": errors, "hist": hist, "codes": codes,
-            "vus": vus, "cpu": cpu, "lag_ms": lag}
+            "vus": vus, "cpu": cpu, "lag_ms": lag, "duration": float(duration)}

@@ -2,10 +2,13 @@ import random
 
 import pytest
 
+import fleetload as fl
 from fleetload import Test
+from fleetload.analysis import stats
 from fleetload.histogram import bucket, merge, percentile_ms
 from fleetload.launchers import Endpoint, _Ssh
 from fleetload.profiles import build_schedule, phases, split_schedule
+from fleetload.worker.loadgen import LoadJob
 
 
 def _hist(vals_us):
@@ -57,6 +60,51 @@ def test_profile_shapes():
     vol = build_schedule(Test("http://x", kind="volume", vus=50, steps=5, duration=10))
     assert [v for _, v in vol] == [10, 20, 30, 40, 50]
     assert len(phases(Test("http://x", kind="volume", steps=5))) == 5
+
+
+def test_stats_uses_elapsed_window_duration():
+    window = {"count": 20, "errors": 0, "hist": {}, "duration": 0.25}
+    assert stats([window])["rps"] == pytest.approx(80)
+
+
+def test_loadgen_omits_empty_partial_shutdown_window(monkeypatch):
+    class IdleProtocol:
+        async def open(self):
+            return None
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr("fleetload.worker.loadgen.make_protocol", lambda _spec: IdleProtocol())
+    job = LoadJob({"url": "http://localhost/", "duration": 1.2, "schedule": [[0, 0]],
+                   "mode": "closed"})
+    import asyncio
+    asyncio.run(job.run())
+    assert [window["seq"] for window in job.windows] == [0]
+
+
+def test_run_cli_exposes_spike_and_websocket_flags(monkeypatch):
+    captured = {}
+
+    class Result:
+        verdict = "pass"
+
+    def fake_run(test, *args, **kwargs):
+        captured["test"] = test
+        return Result()
+
+    monkeypatch.setattr(fl, "run", fake_run)
+    from fleetload.cli import main
+    assert main(["run", "ws://localhost/ws", "--kind", "spike", "--vus", "10",
+                 "--spike-vus", "50", "--steps", "6",
+                 "--header", "X-Test: value", "--ws-message", "ping",
+                 "--abort-p95-ms", "120"]) == 0
+    test = captured["test"]
+    assert test.spike_vus == 50 and test.steps == 6 and test.body == "ping"
+    assert test.headers == {"X-Test": "value"} and test.abort_p95_ms == 120
+    assert main(["run", "http://localhost/", "--kind", "spike", "--mode", "open",
+                 "--rate", "10", "--spike-rate", "50"]) == 0
+    assert captured["test"].spike_rate == 50
 
 
 def test_ssh_command_keeps_token_off_argv():

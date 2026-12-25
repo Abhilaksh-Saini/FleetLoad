@@ -21,7 +21,7 @@ def build_schedule(t: Test) -> list[tuple[float, int]]:
         n = max(1, math.ceil(d))
         return [(float(i), max(1, round(t.level * (i + 1) / n))) for i in range(n)]
     if t.kind == "spike":
-        return [(0.0, t.level), (d * 0.4, t.spike_vus), (d * 0.6, t.level)]
+        return [(0.0, t.level), (d * 0.4, t.spike_level), (d * 0.6, t.level)]
     if t.kind == "volume":
         return [(d * i / t.steps, max(1, round(t.level * (i + 1) / t.steps)))
                 for i in range(t.steps)]

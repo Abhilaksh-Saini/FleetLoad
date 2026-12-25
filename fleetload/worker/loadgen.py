@@ -117,13 +117,14 @@ class LoadJob:
         finally:
             inflight.discard(task_ref[0])
 
-    def _emit(self, seq, level, cpu, lag):
+    def _emit(self, seq, level, cpu, lag, duration=1.0):
         c, e, h, codes = self._win
         self._win = self._new_window()
         self.windows.append({
             "seq": seq, "count": c, "errors": e, "hist": h,
             "codes": {str(k): v for k, v in codes.items()},
             "vus": level, "cpu": round(cpu, 3), "lag_ms": round(lag * 1000, 1),
+            "duration": duration,
         })
         if len(self.windows) > MAX_BUFFERED_WINDOWS:
             self.error = "coordinator stopped collecting results"
@@ -179,4 +180,4 @@ class LoadJob:
             task.cancel()
         await asyncio.gather(*workers, *inflight, return_exceptions=True)
         if seq < n_windows and self._win[0]:
-            self._emit(seq, 0, 0.0, lag)
+            self._emit(seq, 0, 0.0, lag, min(t, self.duration) - seq)

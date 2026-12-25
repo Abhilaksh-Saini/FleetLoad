@@ -8,6 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import fleetload as fl
 from fleetload.launchers import _Docker, _Ssh
+from fleetload.worker import server as worker_server
 from fleetload.worker.protocols.http import HttpProtocol
 from fleetload.worker.server import Limits, main, make_app, validate_spec
 
@@ -58,7 +59,7 @@ def test_worker_auth_and_limits_over_http():
             r = await c.post("/start", json=good(url="http://169.254.169.254/"), headers=h)
             assert r.status == 400
             assert (await c.post("/start", data=b"{not json", headers=h)).status == 400
-            assert (await c.post("/start", data=b"x" * (3 * 1024 * 1024), headers=h)).status == 413
+            assert (await c.post("/start", data=b"x" * (3 * 1024 * 1024), headers=h)).status == 400
             assert (await c.get("/windows?after=abc", headers=h)).status in (400, 404)
 
     asyncio.run(go())
@@ -67,6 +68,14 @@ def test_worker_auth_and_limits_over_http():
 def test_worker_refuses_exposed_bind_without_allow_list():
     with pytest.raises(SystemExit, match="refusing"):
         main(["--host", "0.0.0.0", "--token", "x"])
+
+
+def test_worker_allows_exposed_bind_with_target_allow_list(monkeypatch):
+    called = {}
+    monkeypatch.setattr(worker_server.web, "run_app",
+                        lambda app, **kwargs: called.update(kwargs))
+    main(["--host", "0.0.0.0", "--token", "x", "--allow-target", "*.staging.example.com"])
+    assert called["host"] == "0.0.0.0"
 
 
 def test_remote_plaintext_worker_refused():

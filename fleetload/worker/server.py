@@ -22,6 +22,7 @@ import fnmatch
 import hmac
 import ipaddress
 import os
+import re
 import secrets
 import ssl
 import sys
@@ -31,7 +32,7 @@ from urllib.parse import urlparse
 
 from aiohttp import web
 
-from .. import __version__
+from .. import __version__, wire
 from .loadgen import LoadJob
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -39,6 +40,7 @@ METADATA_HOSTS = ("169.254.169.254", "fd00:ec2::254", "metadata.google.internal"
 SCHEMES = {"http": "http", "https": "http", "ws": "ws", "wss": "ws", "grpc": "grpc", "grpcs": "grpc"}
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 MAX_REQUEST = 2 * 1024 * 1024
+AUTH_FAILURE_DELAY = 0.5
 LOCKOUT_FAILURES = 10  # wrong tokens from one address ...
 LOCKOUT_SECONDS = 60  # ... within this window lock that address out
 
@@ -125,6 +127,10 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
 
     @web.middleware
     async def auth(request, handler):
+        lengths = request.headers.getall("Content-Length", [])
+        if any(not re.fullmatch(r"[0-9]+", value) or len(value) > len(str(MAX_REQUEST))
+               or int(value) > MAX_REQUEST for value in lengths):
+            raise web.HTTPBadRequest(text="invalid Content-Length")
         if request.path != "/health":
             who = request.remote or "?"
             count, since = fails.get(who, [0, time.monotonic()])
@@ -135,7 +141,7 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
             sent = request.headers.get("X-Fleetload-Token", "").encode()
             if not hmac.compare_digest(sent, tok):
                 fails[who] = [count + 1, since]
-                await asyncio.sleep(0.5)  # blunt online guessing
+                await asyncio.sleep(AUTH_FAILURE_DELAY)
                 raise web.HTTPUnauthorized(text="bad token")
         return await handler(request)
 
@@ -144,7 +150,7 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
 
     async def start(request):
         try:
-            spec = await request.json()
+            spec = wire.parse_object(await request.read())
             validate_spec(spec, lim)
         except ValueError as e:  # includes json decode errors
             raise web.HTTPBadRequest(text=str(e)) from None
@@ -171,6 +177,15 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
         job = request.app["job"]
         if job is None:
             raise web.HTTPNotFound(text="no job")
+        try:
+            body = wire.parse_object(await request.read() or b"{}")
+            delay_ms = body.get("delay_ms", 0)
+            if isinstance(delay_ms, bool) or not isinstance(delay_ms, (int, float)) or not 0 <= delay_ms <= 60_000:
+                raise ValueError("bad delay_ms")
+        except (ValueError, AttributeError) as e:
+            raise web.HTTPBadRequest(text=str(e)) from None
+        if delay_ms:
+            await asyncio.sleep(delay_ms / 1000)
         job.go.set()
         return web.json_response({"go": True})
 
@@ -179,7 +194,7 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
         if job is None or job.done:
             raise web.HTTPNotFound(text="no running job")
         try:
-            body = await request.json()
+            body = wire.parse_object(await request.read())
             validate_schedule(body.get("schedule"), "open" if job.open else "closed", lim)
         except (ValueError, AttributeError) as e:
             raise web.HTTPBadRequest(text=str(e)) from None
@@ -197,7 +212,7 @@ def make_app(token: str, limits: Limits | None = None) -> web.Application:
     app.add_routes([
         web.get("/health", health), web.post("/start", start),
         web.get("/windows", windows), web.post("/stop", stop), web.post("/go", go),
-        web.post("/schedule", schedule),
+        web.post("/schedule", schedule), web.post("/rebalance", schedule),
     ])
     return app
 
