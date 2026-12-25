@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fleetload"
+version = "0.1.0"
+description = "Distributed load testing as a Python package: coordinator + workers, SQLite history, agent-readable results."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["aiohttp>=3.9"]
+
+[project.optional-dependencies]
+fast = ["uvloop>=0.19; sys_platform != 'win32'"]
+grpc = ["grpcio>=1.60"]
+
+[project.scripts]
+fleetload = "fleetload.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.5", "pip-audit>=2.7", "grpcio>=1.60"]
+
+[tool.setuptools.packages.find]
+include = ["fleetload*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 115
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
